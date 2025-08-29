@@ -50,7 +50,10 @@ IERR_OK = 0
 IERR_FILE_NOT_FOUND = 128
 
 # Cutoff for using memory map
-LARGE_FILE = 1024 ** 3
+KB = 1024
+MB = KB*KB
+GB = MB*KB
+LARGE_FILE = GB
 
 
 # Create new class
@@ -498,12 +501,8 @@ class LFCRepo(GitRepo):
             raise GitutilsFileNotFoundError(f"Can't hash '{f1}'; no such file")
         # Read the file and calculate SHA-256 hash
         if os.path.getsize(fname) > LARGE_FILE:
-            # Initiate hash
-            h = hashlib.sha256()
-            # Open file as memory map
-            with open(fname, 'rb') as fp:
-                with mmap.mmap(fp.fileno(), 0, prot=mmap.ACCESS_READ) as mm:
-                    h.update(mm)
+            # Separate function
+            return genr8_hash_large(fname)
         else:
             # Hash entire file
             h = hashlib.sha256(open(fname, "rb").read())
@@ -2164,6 +2163,48 @@ def copyfile(fsrc: str, ftarg: str):
     with open(fsrc, 'rb') as f1:
         with open(dest, 'wb') as f2:
             shutil.copyfileobj(f1, f2)
+
+
+def genr8_hash_large(fname: str, chunksize: int = MB):
+    # Base name of file
+    fbase = os.path.basename(fname)
+    # Get file size
+    fsize = os.path.getsize(fname)
+    # Initalize hash
+    h = hashlib.sha256()
+    # Open file
+    with open(fname, 'rb') as fp:
+        # Open memory map
+        with mmap.mmap(fp.fileno(), 0, prot=mmap.ACCESS_READ) as mm:
+            # Current size
+            csize = 0
+            # Loop
+            for i in range(0, fsize, csize):
+                # Get next chunk
+                chunk = mm[i:i+chunksize]
+                # Hash it
+                h.update(chunk)
+                # Update counters
+                csize += len(chunk)
+                # Progress indicators
+                prog = (csize / fsize) * 100.0
+                # Show it
+                printf(
+                    f"Hashing '{fbase}' "
+                    f"{csize//MB}/{fsize//MB} MB ({prog:.2f}%)")
+    # Output
+    return h.hexdigest()
+
+
+def printf(txt: str):
+    # Get terminal width
+    w = shutil.get_terminal_size().columns - 1
+    # Clear the line
+    sys.stdout.write("\r%*s\r" % (w, ''))
+    # Truncate the message
+    msg = txt[:w]
+    sys.stdout.write(msg)
+    sys.stdout.flush()
 
 
 def set_older(fname: str, newfile: str):
