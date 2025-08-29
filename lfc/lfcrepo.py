@@ -2179,7 +2179,7 @@ def genr8_hash_large(fname: str, chunksize: int = MB):
             # Current size
             csize = 0
             # Loop
-            for i in range(0, fsize, csize):
+            for i in range(0, fsize, chunksize):
                 # Get next chunk
                 chunk = mm[i:i+chunksize]
                 # Hash it
