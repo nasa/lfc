@@ -1356,6 +1356,142 @@ class LFCRepo(GitRepo):
         # Check if file is the same
         return hash1 == hashinfo
 
+    def lfc_status(self, *fnames, mode=None, **kw):
+        r"""Print status of large files and stray ignored files
+
+        This first lists any large files whose working copy differs from
+        the version recorded in the corresponding ``.lfc`` file. Then it
+        lists any files that are ignored by git but not within an
+        ignored folder and not tracked by LFC.
+
+        :Call:
+            >>> repo.lfc_status(*fnames, mode=None)
+        :Inputs:
+            *repo*: :class:`GitRepo`
+                Interface to git repository
+            *fnames*: :class:`tuple`\ [:class:`str`]
+                Names or wildcard patterns of large files to check
+            *mode*: {``None``} | ``1`` | ``2`` | ``3``
+                Only check large files with this LFC mode
+        """
+        # Only in working repos
+        self.assert_working()
+        # Find modified large files
+        modified = self.find_lfc_modified(*fnames, mode=mode)
+        # Find ignored files that LFC doesn't know about
+        ignored = self.find_ignored_files()
+        # Check for clean status
+        if len(modified) == 0 and len(ignored) == 0:
+            print("Large files up to date; no stray ignored files")
+            return
+        # Report modified large files
+        if len(modified):
+            print("Large files with changes not added:")
+            print('  (use "lfc add <file>..." to update)')
+            for fname in modified:
+                print(f"\tmodified: {fname}")
+            print("")
+        # Report ignored files
+        if len(ignored):
+            print("Ignored files outside of ignored folders:")
+            print('  (use "lfc add <file>..." to track with LFC)')
+            for fname in ignored:
+                print(f"\t{fname}")
+            print("")
+
+    def find_lfc_modified(self, *fnames, mode=None) -> list:
+        r"""Find large files whose working copy has been updated
+
+        Large files that are not checked out are not reported.
+
+        :Call:
+            >>> filelist = repo.find_lfc_modified(*fnames, mode=None)
+        :Inputs:
+            *repo*: :class:`GitRepo`
+                Interface to git repository
+            *fnames*: :class:`tuple`\ [:class:`str`]
+                Names or wildcard patterns of large files to check
+            *mode*: {``None``} | ``1`` | ``2`` | ``3``
+                Only check large files with this LFC mode
+        :Outputs:
+            *filelist*: :class:`list`\ [:class:`str`]
+                Names of modified large files (without ``.lfc``)
+        """
+        # Only in working repos
+        self.assert_working()
+        # Current terminal width
+        twidth = shutil.get_terminal_size().columns
+        # Initialize output
+        filelist = []
+        # Loop through matching .lfc files
+        for flfc in self.genr8_lfc_glob(*fnames, mode=mode):
+            # Get name of working file
+            fname = self.genr8_lfc_ofilename(flfc)
+            # Skip files that are not checked out
+            if not os.path.isfile(fname):
+                continue
+            # Check status (may calculate hash)
+            if not self._lfc_status(flfc, cache=False):
+                filelist.append(fname)
+        # Clear any hash progress indicator
+        if sys.stdout.isatty():
+            sys.stdout.write("\r%*s\r" % (twidth, ""))
+            sys.stdout.flush()
+        # Output
+        return filelist
+
+    def find_ignored_files(self) -> list:
+        r"""Find ignored files that aren't in ignored folders or LFC
+
+        Only files in the current folder or a subfolder thereof are
+        considered. Files that are themselves ignored are reported, but
+        files within an ignored folder are not. Working copies of large
+        files tracked by LFC and files in ``.lfc/`` are skipped.
+
+        :Call:
+            >>> filelist = repo.find_ignored_files()
+        :Inputs:
+            *repo*: :class:`GitRepo`
+                Interface to git repository
+        :Outputs:
+            *filelist*: :class:`list`\ [:class:`str`]
+                Names of ignored files relative to current folder
+        """
+        # Only in working repos
+        self.assert_working()
+        # Get extension
+        ext = self.get_lfc_ext()
+        # Absolute path to LFC folder
+        lfcdir = os.path.join(self.gitdir, ".lfc") + os.sep
+        # List ignored files, but not contents of ignored folders
+        cmd = [
+            "git", "status", "-s", "--ignored=matching", "-uall", "--", "."]
+        stdout = self.check_o(cmd)
+        # Initialize output
+        filelist = []
+        # Loop through lines
+        for line in stdout.split("\n"):
+            # Only process ignored files
+            if not line.startswith("!! "):
+                continue
+            # Get file name, removing quotes if needed
+            fname = line[3:].rstrip()
+            if fname.startswith('"') and fname.endswith('"'):
+                fname = fname[1:-1]
+            # Skip ignored folders
+            if fname.endswith("/"):
+                continue
+            # Skip working copies of LFC-tracked files
+            if os.path.isfile(fname + ext):
+                continue
+            # Skip LFC's own files
+            if os.path.abspath(fname).startswith(lfcdir):
+                continue
+            # Save it
+            filelist.append(fname)
+        # Output
+        return filelist
+
     def check_cache(self, flfc: str):
         r"""Check if large file is in local cache
 

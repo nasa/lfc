@@ -12,6 +12,7 @@ dispatches one of several other functions, for example
     * :func:`lfc_add`
     * :func:`lfc_pull`
     * :func:`lfc_push`
+    * :func:`lfc_status`
 
 These secondary commands read Python argumennts and keyword arguments
 rather than parsing ``sys.argv``, so they are usable to Python API
@@ -59,6 +60,9 @@ class LFCArgParser(ArgReader):
 
     # Options that never take a value
     _optlist_noval = (
+        "1",
+        "2",
+        "3",
         "default",
         "help",
         "quiet",
@@ -405,6 +409,10 @@ class LFCListFilesParser(LFCArgParser):
     # Viable options
     _optlist = (
         "help",
+        "mode",
+        "1",
+        "2",
+        "3",
     )
 
     # Positional parameters
@@ -1016,6 +1024,54 @@ class LFCShowParser(LFCArgParser):
     """
 
 
+# Special parser for lfc-status
+class LFCStatusParser(LFCArgParser):
+    # No attributes
+    __slots__ = ()
+
+    # Command name
+    _name = "lfc-status"
+
+    # Viable options
+    _optlist = (
+        "help",
+        "mode",
+        "1",
+        "2",
+        "3",
+    )
+
+    # Positional parameters
+    _arglist = (
+        "pat1",
+        "pat2",
+    )
+
+    # Primary purpose of command
+    _help_title = "Show modified large files and stray ignored files"
+
+    # Longer description
+    _help_description = """
+    \rThis command can only be run in a WORKING repo. It first lists any
+    \rlarge files whose working copy differs from the version recorded in
+    \rthe corresponding ``.lfc`` file. These are files that need to be
+    \rupdated using ``lfc add``. Large files that are not checked out are
+    \rnot reported.
+
+    \rThen it lists any files that are ignored by git but are not inside an
+    \rignored folder and are not tracked by LFC. These may be large files
+    \rthat should be added using ``lfc add``.
+
+    \rOnly files in the current folder or a subfolder thereof are checked.
+    """
+
+    # Description of additional options
+    _help_opt = {
+        "pat1": "First pattern for large files to check",
+        "pat2": "Second pattern for large files to check",
+    }
+
+
 # Special parser for lfc-purge
 class LFCUncacheParser(LFCArgParser):
     # No attributes
@@ -1071,6 +1127,7 @@ class LFCFrontDesk(ArgReader):
         "replace-dvc",
         "set-mode",
         "show",
+        "status",
         "uncache",
     )
 
@@ -1081,6 +1138,7 @@ class LFCFrontDesk(ArgReader):
         "decache": "uncache",
         "list-files": "ls-files",
         "pub": "publish",
+        "st": "status",
     }
 
     # Sub-parsers for each command
@@ -1102,6 +1160,7 @@ class LFCFrontDesk(ArgReader):
         "replace-dvc": LFCReplaceDVCParser,
         "set-mode": LFCSetModeParser,
         "show": LFCShowParser,
+        "status": LFCStatusParser,
         "uncache": LFCUncacheParser,
         "_default_": LFCArgParser,
     }
@@ -1149,6 +1208,7 @@ class LFCFrontDesk(ArgReader):
         "replace-dvc": "Replace DVC with LFC for current repo",
         "set-mode": "Change mode of an LFC file",
         "show": "Show bytes of large file, even in bare repo",
+        "status": "Show modified large files and stray ignored files",
     }
 
 
@@ -1755,6 +1815,35 @@ def lfc_show(parser=None, argv=None):
     os.write(sys.stdout.fileno(), contents)
 
 
+def lfc_status(parser=None, argv=None):
+    r"""Show modified large files and ignored files not tracked by LFC
+
+    If no patterns are specified, all large files in the current folder
+    or children thereof are checked.
+
+    :Call:
+        >>> lfc_status(parser=None, argv=None)
+    :Inputs:
+        *parser*: {``None``} | :class:`LFCArgPraser`
+            Parser instance with pre-parsed CLI args
+        *argv*: {``None``} | :class:`list`\ [:class:`str`]
+            Optional list of CLI args to use (or use ``sys.argv``)
+    """
+    # Get parser
+    parser = _parse(parser, argv, LFCStatusParser)
+    # Check for help
+    if _help(parser):
+        return
+    # Read the repo
+    repo = LFCRepo()
+    # Get args
+    a, kw = parser.get_args()
+    # Check for -2 -> mode=2
+    _parse_mode(kw)
+    # Show status
+    repo.lfc_status(*a, **kw)
+
+
 def lfc_uncache(parser=None, argv=None):
     r"""Push one or more large files
 
@@ -1812,6 +1901,7 @@ CMD_DICT = {
     "replace-dvc": lfc_replace_dvc,
     "set-mode": lfc_set_mode,
     "show": lfc_show,
+    "status": lfc_status,
     "uncache": lfc_uncache,
 }
 

@@ -21,6 +21,7 @@ commands largely mirror those of `git <https://git-scm.com>`_.
     lfc-config
     lfc-show
     lfc-ls-files
+    lfc-status
     lfc-set-mode
     lfc-clone
     lfc-purge

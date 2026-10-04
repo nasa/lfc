@@ -44,5 +44,5 @@ setup(
             "lfc-uncache=lfc.cli:lfc_uncache",
         ]
     },
-    version="1.2.3")
+    version="1.3.0")
 
