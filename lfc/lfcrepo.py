@@ -1365,7 +1365,7 @@ class LFCRepo(GitRepo):
         ignored folder and not tracked by LFC.
 
         :Call:
-            >>> repo.lfc_status(*fnames, mode=None)
+            >>> repo.lfc_status(*fnames, mode=None, short=False)
         :Inputs:
             *repo*: :class:`GitRepo`
                 Interface to git repository
@@ -1373,6 +1373,8 @@ class LFCRepo(GitRepo):
                 Names or wildcard patterns of large files to check
             *mode*: {``None``} | ``1`` | ``2`` | ``3``
                 Only check large files with this LFC mode
+            *short*: ``True`` | {``False``}
+                Print one line per file with ``M`` or ``U`` status code
         """
         # Only in working repos
         self.assert_working()
@@ -1380,6 +1382,13 @@ class LFCRepo(GitRepo):
         modified = self.find_lfc_modified(*fnames, mode=mode)
         # Find ignored files that LFC doesn't know about
         ignored = self.find_ignored_files()
+        # Check for short format
+        if kw.get("short", False):
+            for fname in modified:
+                print(f"M {fname}")
+            for fname in ignored:
+                print(f"U {fname}")
+            return
         # Check for clean status
         if len(modified) == 0 and len(ignored) == 0:
             print("Large files up to date; no stray ignored files")

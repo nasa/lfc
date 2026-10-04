@@ -56,6 +56,7 @@ class LFCArgParser(ArgReader):
         "h": "help",
         "q": "quiet",
         "r": "remote",
+        "s": "short",
     }
 
     # Options that never take a value
@@ -66,6 +67,7 @@ class LFCArgParser(ArgReader):
         "default",
         "help",
         "quiet",
+        "short",
     )
 
     # Options that convert from string
@@ -92,6 +94,7 @@ class LFCArgParser(ArgReader):
         "quiet": "Reduce STDOUT",
         "ref": "Git ref, e.g. commit hash or branch; default is ``HEAD``",
         "remote": "Use LFC remote named *REMOTE* (else use default remote)",
+        "short": "Give output in short format",
         "file1": "First file name or file name pattern",
         "file2": "Second file name or file name pattern",
     }
@@ -1039,6 +1042,7 @@ class LFCStatusParser(LFCArgParser):
         "1",
         "2",
         "3",
+        "short",
     )
 
     # Positional parameters
@@ -1063,6 +1067,10 @@ class LFCStatusParser(LFCArgParser):
     \rthat should be added using ``lfc add``.
 
     \rOnly files in the current folder or a subfolder thereof are checked.
+
+    \rWith ``-s``, each file is printed on one line with a one-letter status
+    \rcode, ``M`` for a modified large file or ``U`` for an ignored file
+    \rnot tracked by LFC.
     """
 
     # Description of additional options
