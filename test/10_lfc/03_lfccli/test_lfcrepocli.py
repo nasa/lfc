@@ -12,6 +12,7 @@ from lfc.__main__ import main
 from lfc.cli import (
     IERR_ARGS,
     IERR_CMD,
+    lfc_clean,
     lfc_clone,
     lfc_config,
     lfc_remote,
@@ -157,3 +158,61 @@ def test_cli04():
     fhook2 = os.path.join("copy", ".git", "hooks", "pre-push")
     assert os.path.isfile(fhook1)
     assert os.path.isfile(fhook2)
+
+
+# Test lfc-clean
+@testutils.run_sandbox(__file__, fresh=False)
+def test_cli05():
+    # Paths to remote cache and working repo
+    sandbox = os.getcwd()
+    barerepo = os.path.join(sandbox, f"{REPO_NAME}.git")
+    remotecache = os.path.join(barerepo, "cache")
+    # Create remote cache folder (parent of push target)
+    os.makedirs(remotecache)
+    # Enter the repo
+    os.chdir(REPO_NAME)
+    # Instantiate repo
+    repo = LFCRepo()
+    # Path to cache of tracked file (must survive lfc-clean)
+    cachedir = repo.get_cachedir()
+    fhash0 = repo.get_lfc_hash(LFC_FILE)
+    fcache0 = os.path.join(cachedir, fhash0[:2], fhash0[2:])
+    assert os.path.isfile(fcache0)
+    # Create two files that will become cache orphans
+    fname1 = "orphan1.dat"
+    fname2 = "orphan2.dat"
+    for fname in (fname1, fname2):
+        with open(fname, 'wb') as fp:
+            fp.write(os.urandom(128))
+        # Add to LFC
+        repo.lfc_add(fname)
+    # Paths to their cache files
+    fhash1 = repo.get_lfc_hash(fname1)
+    fhash2 = repo.get_lfc_hash(fname2)
+    fcache1 = os.path.join(cachedir, fhash1[:2], fhash1[2:])
+    fcache2 = os.path.join(cachedir, fhash2[:2], fhash2[2:])
+    assert os.path.isfile(fcache1)
+    assert os.path.isfile(fcache2)
+    # Push first orphan only, so second is not on remote
+    repo.lfc_push(fname1)
+    # Commit stubs of both orphans
+    repo.commit("Add orphans", a=True)
+    # Remove stubs and working files so the cache entries are orphans
+    for fname in (fname1, fname2):
+        os.remove(f"{fname}.lfc")
+        os.remove(fname)
+    repo.commit("Remove orphans", a=True)
+    # Clean the cache (using default remote)
+    lfc_clean(argv=["lfc-clean"])
+    # Referenced file's cache file must survive
+    assert os.path.isfile(fcache0)
+    # Orphan that's on the remote must be deleted
+    assert not os.path.isfile(fcache1)
+    # Orphan that's not on the remote must survive
+    assert os.path.isfile(fcache2)
+    # Clean again with explicit remote, quietly
+    lfc_clean(argv=["lfc-clean", "-r", "hub", "-q"])
+    assert os.path.isfile(fcache0)
+    assert os.path.isfile(fcache2)
+    # Test the help message
+    lfc_clean(argv=["lfc-clean", "-h"])

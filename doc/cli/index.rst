@@ -18,6 +18,7 @@ commands largely mirror those of `git <https://git-scm.com>`_.
     lfc-pull
     lfc-push
     lfc-checkout
+    lfc-clean
     lfc-config
     lfc-show
     lfc-ls-files

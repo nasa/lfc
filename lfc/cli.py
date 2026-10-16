@@ -243,6 +243,33 @@ class LFCCheckoutParser(LFCArgParser):
     }
 
 
+# Special parser for lfc-clean
+class LFCCleanParser(LFCArgParser):
+    # No attributes
+    __slots__ = ()
+
+    # Command name
+    _name = "lfc-clean"
+
+    # Viable options
+    _optlist = (
+        "help",
+        "remote",
+        "quiet",
+    )
+
+    # Primary purpose of command
+    _help_title = "Delete unused files from local cache"
+
+    # Longer description
+    _help_description = """
+    \rThis function deletes files from the local cache that are not pointed
+    \rto by any current ``.lfc`` file (see ``lfc ls-files``) as long as they
+    \rare present on the remote cache. This means any file removed from the
+    \rlocal cache can be restored, if needed, using ``lfc pull``.
+    """
+
+
 # Special parser for lfc-clone
 class LFCCloneParser(LFCArgParser):
     # No attributes
@@ -1122,6 +1149,7 @@ class LFCFrontDesk(ArgReader):
         "auto-pull",
         "auto-push",
         "checkout",
+        "clean",
         "clone",
         "config",
         "init",
@@ -1155,6 +1183,7 @@ class LFCFrontDesk(ArgReader):
         "auto-pull": LFCAutoPullParser,
         "auto-push": LFCAutoPushParser,
         "checkout": LFCCheckoutParser,
+        "clean": LFCCleanParser,
         "clone": LFCCloneParser,
         "config": LFCConfigParser,
         "init": LFCInitParser,
@@ -1205,6 +1234,7 @@ class LFCFrontDesk(ArgReader):
         "auto-push": "Push all mode-2 files in working repo",
         "clone": "Clone git repo, install hooks, and autopull",
         "checkout": "Check out version of large file",
+        "clean": "Delete unused files from local cache",
         "config": "View or set an LFC config variable",
         "init": "Initialize LFC for current git repo",
         "install-hooks": "Create git hooks for autopll and autopush",
@@ -1380,6 +1410,34 @@ def lfc_checkout(parser=None, argv=None):
     a, kw = parser.get_args()
     # Checkout
     repo.lfc_checkout(*a, **kw)
+
+
+def lfc_clean(parser=None, argv=None):
+    r"""Delete unused files from local cache if present on remote
+
+    A file in the local cache is deleted only if (a) no current
+    ``.lfc`` file points to it and (b) it is present on the selected
+    remote.
+
+    :Call:
+        >>> lfc_clean(parser=None, argv=None)
+    :Inputs:
+        *parser*: {``None``} | :class:`LFCArgPraser`
+            Parser instance with pre-parsed CLI args
+        *argv*: {``None``} | :class:`list`\ [:class:`str`]
+            Optional list of CLI args to use (or use ``sys.argv``)
+    """
+    # Get parser
+    parser = _parse(parser, argv, LFCCleanParser)
+    # Check for help
+    if _help(parser):
+        return
+    # Read the repo
+    repo = LFCRepo()
+    # Get args
+    a, kw = parser.get_args()
+    # Clean
+    repo.lfc_clean(*a, **kw)
 
 
 def lfc_clone(parser=None, argv=None):
@@ -1897,6 +1955,7 @@ CMD_DICT = {
     "auto-push": lfc_autopush,
     "clone": lfc_clone,
     "checkout": lfc_checkout,
+    "clean": lfc_clean,
     "config": lfc_config,
     "init": lfc_init,
     "install-hooks": lfc_install_hooks,

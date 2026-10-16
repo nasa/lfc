@@ -29,6 +29,7 @@ setup(
             "lfc-auto-pull=lfc.cli:lfc_autopull",
             "lfc-auto-push=lfc.cli:lfc_autopush",
             "lfc-checkout=lfc.cli:lfc_checkout",
+            "lfc-clean=lfc.cli:lfc_clean",
             "lfc-clone=lfc.cli:lfc_clone",
             "lfc-config=lfc.cli:lfc_config",
             "lfc-init=lfc.cli:lfc_init",

@@ -1071,7 +1071,11 @@ class LFCRepo(GitRepo):
             os.remove(fcache)
 
    # --- LFC clean ---
-    def lfc_clean(self, remote: Optional[str] = None, quiet: bool = False):
+    def lfc_clean(
+            self,
+            remote: Optional[str] = None,
+            quiet: bool = False,
+            **kw):
         r"""Delete orphan files from local cache if present on remote
 
         A file in the local cache is deleted only if (a) no current
