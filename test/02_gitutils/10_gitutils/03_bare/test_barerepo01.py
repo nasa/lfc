@@ -125,12 +125,12 @@ def test_repo05():
         assert shell1 is shell2
     # Get remotes
     remotes = repo.get_remotes()
-    # Find the one that points to pfe
+    # Find the one that points to athfe04
     for remote, url in remotes.items():
-        if url.startswith("pfe") and url.endswith(".git"):
+        if url.startswith("athfe04") and url.endswith(".git"):
             break
     else:
-        raise ValueError("No pfe remote found")
+        raise ValueError("No athfe04 remote found")
     # Connect to hub
     repo = GitRepo(url)
     # This should be a bare repo
