@@ -38,9 +38,10 @@ setup(
             "lfc-purge=lfc.cli:lfc_purge",
             "lfc-push=lfc.cli:lfc_push",
             "lfc-remote=lfc.cli:lfc_remote",
-            "lfc-replace-dev=lfc.cli:lfc_replace_dvc",
+            "lfc-replace-dvc=lfc.cli:lfc_replace_dvc",
             "lfc-set-mode=lfc.cli:lfc_set_mode",
             "lfc-show=lfc.cli:lfc_show",
+            "lfc-status=lfc.cli:lfc_status",
             "lfc-uncache=lfc.cli:lfc_uncache",
         ]
     },

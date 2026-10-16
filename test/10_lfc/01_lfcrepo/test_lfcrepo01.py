@@ -487,7 +487,7 @@ def test_repo07():
     lfc_autopush()
     # Test mode validator
     with pytest.raises(ValueError):
-        lfc_set_mode(argv=[f2, '-mode', '3'])
+        lfc_set_mode(argv=[f2, '-mode', '4'])
 
 
 # Test lfc-clone
