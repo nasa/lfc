@@ -1070,6 +1070,81 @@ class LFCRepo(GitRepo):
             # Remove the file
             os.remove(fcache)
 
+   # --- LFC clean ---
+    def lfc_clean(self, remote: Optional[str] = None, quiet: bool = False):
+        r"""Delete orphan files from local cache if present on remote
+
+        A file in the local cache is deleted only if (a) no current
+        ``.lfc`` file (see ``lfc ls-files``) points to it and (b) it is
+        present on the selected remote, since anything deleted from the
+        local cache can be recovered from the remote.
+
+        :Call:
+            >>> repo.lfc_clean(remote=None, quiet=False)
+        :Inputs:
+            *repo*: :class:`GitRepo`
+                Interface to git repository
+            *remote*: {``None``} | :class:`str`
+                Name of remote to check (else use default remote)
+            *quiet*: ``True`` | {``False``}
+                Option to suppress STDOUT status messages
+        :Versions:
+            * 2026-10-16 ``@ddalle``: v1.0
+        """
+        # Resolve remote
+        remote = self.resolve_lfc_remote_name(remote)
+        # Make sure there is a remote to check against
+        if remote is None:
+            raise GitutilsValueError(
+                "No remote specified and no default remote set")
+        # Get hash of each file referenced by a current .lfc file
+        hashes = set()
+        # Loop through current .lfc files
+        for flfc in self.find_lfc_files():
+            # Get hash of large file pointed to by *flfc*
+            fhash = self.get_lfc_hash(flfc)
+            # Add it if read successfully
+            if fhash:
+                hashes.add(fhash)
+        # Path to local cache
+        cachedir = self.get_cachedir()
+        # Check for empty cache
+        if not os.path.isdir(cachedir):
+            return
+        # Loop through hash-prefix folders in local cache
+        for fpart1 in os.listdir(cachedir):
+            # Path to candidate hash-prefix folder
+            fdir = os.path.join(cachedir, fpart1)
+            # Cache files live in two-character folders only
+            if (len(fpart1) != 2) or not os.path.isdir(fdir):
+                continue
+            # Loop through entries in hash-prefix folder
+            for fpart2 in os.listdir(fdir):
+                # Path to cache file
+                fcache = os.path.join(fdir, fpart2)
+                # Skip sub-folders
+                if not os.path.isfile(fcache):
+                    continue
+                # Reconstruct hash from folder and file names
+                fhash = fpart1 + fpart2
+                # Skip files pointed to by current .lfc files
+                if fhash in hashes:
+                    continue
+                # Truncated name for status messages
+                frel = os.path.relpath(fcache, cachedir)
+                f2 = f"{frel[:9]}..."
+                # Skip files that are not backed up on the remote
+                if not self._check_remote_cache(fhash, remote):
+                    # Status update
+                    if not quiet:
+                        print(f"'{f2}' not in remote '{remote}'")
+                    continue
+                # Status update
+                if not quiet:
+                    print(f"rm '{f2}'")
+                # Remove the file
+                os.remove(fcache)
+
    # --- LFC show ---
     def lfc_show(self, fname: str, ref=None, **kw):
         r"""Show the contents of an LFC file from a local cache
