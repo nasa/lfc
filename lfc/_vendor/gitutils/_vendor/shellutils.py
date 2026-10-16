@@ -151,6 +151,21 @@ _GLOBNAME_CHAR_DENYLIST = frozenset(
 TTY = os.isatty(sys.stdout.fileno())
 
 
+# Dynamic version of TTY check (safer for tests, redirected STDOUT)
+def _stdout_is_tty() -> bool:
+    r"""Check if STDOUT is currently connected to a terminal
+
+    :Call:
+        >>> tty = _stdout_is_tty()
+    :Outputs:
+        *tty*: ``True`` | ``False``
+            Whether STDOUT is an interactive terminal *right now*
+    :Versions:
+        * 2026-10-16 ``@ddalle``: v1.0
+    """
+    return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+
+
 # Function to set a pipe to non-blocking read
 def set_nonblocking(fp):
     # Check operating system
@@ -253,14 +268,20 @@ class SSHPortal(object):
                 then ``os.path.basename(flocal)``
             *wait*: {``True``} | ``False``
                 Option to block (wait) until transfer completes
-            *progress*: {*wait*} | ``True`` | ``False``
-                Option to display transfer progress percentage
+            *progress*: {``None``} | ``True`` | ``False``
+                Option to display transfer progress percentage; default
+                is to show progress if and only if STDOUT is a terminal
             *fprog*: {``None``} | :class:`str`
                 File name to show during transfer; default is *flocal*
                 truncated to fit in current terminal width
+        :Versions:
+            * 2023-01-03 ``@ddalle``: v1.0
+            * 2026-10-16 ``@ddalle``: v1.1; fix *progress* default to
+                honor TTY (was *wait*, which showed progress in log
+                files and other non-terminal STDOUT)
         """
         # Process options
-        progress = kw.get("progress", wait)
+        progress = kw.get("progress")
         fprog = kw.get("fprog")
         # Check for local file
         self.assert_isfile_local(flocal)
@@ -292,14 +313,20 @@ class SSHPortal(object):
                 then ``os.path.basename(fremote)``
             *wait*: {``True``} | ``False``
                 Option to block (wait) until transfer completes
-            *progress*: {*wait*} | ``True`` | ``False``
-                Option to display transfer progress percentage
+            *progress*: {``None``} | ``True`` | ``False``
+                Option to display transfer progress percentage; default
+                is to show progress if and only if STDOUT is a terminal
             *fprog*: {``None``} | :class:`str`
                 File name to show during transfer; default is *fremote*
                 truncated to fit in current terminal width
+        :Versions:
+            * 2023-01-03 ``@ddalle``: v1.0
+            * 2026-10-16 ``@ddalle``: v1.1; fix *progress* default to
+                honor TTY (was *wait*, which showed progress in log
+                files and other non-terminal STDOUT)
         """
         # Process options
-        progress = kw.get("progress", wait)
+        progress = kw.get("progress")
         fprog = kw.get("fprog")
         # Check for remote file
         self.ssh.assert_isfile(fremote)
@@ -316,7 +343,10 @@ class SSHPortal(object):
         if wait:
             self._wait_get(fremote, flocal, progress=progress, fprog=fprog)
 
-    def _wait_get(self, fremote: str, flocal: str, progress=TTY, fprog=None):
+    def _wait_get(self, fremote: str, flocal: str, progress=None, fprog=None):
+        # Default progress option: show only if STDOUT is a terminal
+        if progress is None:
+            progress = _stdout_is_tty()
         # Default name to use in progress indicator
         if fprog is None:
             # Use the base file name on the remote (source) side
@@ -344,7 +374,10 @@ class SSHPortal(object):
             sys.stdout.write("\n")
             sys.stdout.flush()
 
-    def _wait_put(self, flocal: str, fremote: str, progress=TTY, fprog=None):
+    def _wait_put(self, flocal: str, fremote: str, progress=None, fprog=None):
+        # Default progress option: show only if STDOUT is a terminal
+        if progress is None:
+            progress = _stdout_is_tty()
         # Default name to use in progress indicator
         if fprog is None:
             # Use the base file name on the remote (source) side

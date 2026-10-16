@@ -353,6 +353,8 @@ class LFCRepo(GitRepo):
                 Names or wildcard patterns of files to add using LFC
         :Versions:
             * 2022-12-28 ``@ddalle``: v1.0
+            * 2026-10-16 ``@ddalle``: v1.1; progress indicators only
+                shown if STDOUT is a terminal
         """
         # Get mode
         mode = kw.get("mode", 1)
@@ -428,19 +430,24 @@ class LFCRepo(GitRepo):
         twidth = shutil.get_terminal_size().columns
         # Truncate file name
         fname8 = self._trunc8_fname(fname, 20)
+        # Status update
+        tty = _stdout_is_tty()
         # Check cache status
         if os.path.isfile(flfc) and self._lfc_status(flfc):
             # Status update
             print(f"File up to date: {fname8}")
             # Stub already added
             return
-        # Status update
-        sys.stdout.write(f"Calculating hash: {fname8}")
-        sys.stdout.flush()
+        # In-terminal status update (cleared after hash completes)
+        if tty:
+            sys.stdout.write(f"Calculating hash: {fname8}")
+            sys.stdout.flush()
         # Generate the hash
         fhash = self.genr8_hash(fname)
-        sys.stdout.write("\r%*s\r" % (twidth, ""))
-        sys.stdout.flush()
+        # Clear in-terminal status message
+        if tty:
+            sys.stdout.write("\r%*s\r" % (twidth, ""))
+            sys.stdout.flush()
         # We need the size of the file, too
         finfo = os.stat(fname)
         fsize = finfo.st_size
@@ -522,6 +529,8 @@ class LFCRepo(GitRepo):
                 Names or wildcard patterns of files
         :Versions:
             * 2022-12-28 ``@ddalle``: v1.0
+            * 2026-10-16 ``@ddalle``: v1.1; progress indicators only
+                shown if STDOUT is a terminal
         """
         # Get remote
         remote = kw.get("remote", kw.get("r"))
@@ -591,6 +600,14 @@ class LFCRepo(GitRepo):
                 # Status update
                 print(f"{f1} [{remote}]")
         else:
+            # One-line status update if STDOUT is not a terminal
+            if not _stdout_is_tty():
+                # Get size in MB
+                mb = os.path.getsize(fsrc) // MB
+                # Truncate long file name
+                f1 = self._trunc8_fname(fname, 26 + len(remote))
+                # Status update
+                print(f"Uploading '{f1}' ({mb} MB) [{remote}]")
             # Upload it
             portal.put(fsrc, ftarg, fprog=fname)
 
@@ -642,6 +659,8 @@ class LFCRepo(GitRepo):
         :Versions:
             * 2022-12-28 ``@ddalle``: v1.0
             * 2023-11-08 ``@ddalle``: v1.1; add *mode*
+            * 2026-10-16 ``@ddalle``: v1.2; progress indicators only
+                shown if STDOUT is a terminal
         """
         # Get remote
         remote = kw.get("remote", kw.get("r"))
@@ -723,6 +742,14 @@ class LFCRepo(GitRepo):
             # Status update and exit
             print("Remote cache missing file '%s'" % f1)
             return IERR_FILE_NOT_FOUND
+        # One-line status update if STDOUT is not a terminal
+        if not _stdout_is_tty():
+            # Get size in MB
+            mb = portal.getsize_remote(fsrc) // MB
+            # Truncate long file name
+            f1 = self._trunc8_fname(fname, 28 + len(remote))
+            # Status update
+            print(f"Downloading '{f1}' ({mb} MB) [{remote}]")
         # Copy file
         portal.get(fsrc, ftarg, fprog=fname)
         return IERR_OK
@@ -2315,6 +2342,9 @@ def genr8_hash_large(fname: str, chunksize: int = MB):
     fbase = os.path.basename(fname)
     # Get file size
     fsize = os.path.getsize(fname)
+    # One-line status update if STDOUT is not a terminal
+    if not _stdout_is_tty():
+        print(f"Hashing '{fbase}' ({fsize//MB} MB)")
     # Initalize hash
     h = hashlib.sha256()
     # Open file
@@ -2342,6 +2372,9 @@ def genr8_hash_large(fname: str, chunksize: int = MB):
 
 
 def printf(txt: str):
+    # Only show in-place progress on interactive terminals
+    if not _stdout_is_tty():
+        return
     # Get terminal width
     w = shutil.get_terminal_size().columns - 1
     # Clear the line
@@ -2350,6 +2383,24 @@ def printf(txt: str):
     msg = txt[:w]
     sys.stdout.write(msg)
     sys.stdout.flush()
+
+
+def _stdout_is_tty() -> bool:
+    r"""Check if STDOUT is currently connected to a terminal
+
+    This is checked dynamically on each call (rather than at import
+    time) so that redirected STDOUT and test environments behave
+    correctly.
+
+    :Call:
+        >>> tty = _stdout_is_tty()
+    :Outputs:
+        *tty*: ``True`` | ``False``
+            Whether STDOUT is an interactive terminal *right now*
+    :Versions:
+        * 2026-10-16 ``@ddalle``: v1.0
+    """
+    return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
 
 def set_older(fname: str, newfile: str):

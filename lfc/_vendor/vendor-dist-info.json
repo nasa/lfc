@@ -2,7 +2,7 @@
     "gitutils": {
         "url": "ssh://linux252/nobackup/ddalle/cape/hub/src/gitutils.git",
         "vcs_info": {
-            "commit_id": "538795a274f4036c3e84da01b492070b8fa6e798",
+            "commit_id": "8917d0345c0355ec2c34e1566578e324a9255ed9",
             "vcs": "git"
         },
         "version": " 1.2.2"
