@@ -2011,15 +2011,20 @@ class LFCRepo(GitRepo):
             *remote*: {``None``} | :class:`str`
                 Optional explicit remote name
         :Outputs:
-            *url*: :class:`str`
-                Path to LFC remote, either local or SSH
+            *url*: ``None`` | :class:`str`
+                Path to LFC remote, either local or SSH; ``None`` if
+                *remote* not given and no default remote set
         :Versions:
             * 2022-12-22 ``@ddalle``: v1.0
             * 2023-03-17 ``@ddalle``: v1.1; remote -> local *url* check
             * 2024-09-16 ``@ddalle``: v1.2; add local hosts
+            * 2026-10-16 ``@ddalle``: v1.3; ``None`` output if unset
         """
         # Resolve default
         remote = self.resolve_lfc_remote_name(remote)
+        # Check for unresolved remote
+        if remote is None:
+            return None
         # Read settings
         config, section = self._get_config_remote(remote)
         # Check if remote is present
@@ -2090,18 +2095,20 @@ class LFCRepo(GitRepo):
             *remote*: {``None``} | :class:`str`
                 Optional explicit remote name
         :Outputs:
-            *remotename*: :class:`str`
-                Either *remote* or LFC setting for *core.remote*
+            *remotename*: ``None`` | :class:`str`
+                Either *remote*, LFC setting for *core.remote*, or
+                ``None`` if *remote* not given and *core.remote* unset
         :Versions:
             * 2022-12-22 ``@ddalle``: v1.0
+            * 2026-10-16 ``@ddalle``: v1.1; fallback for unset remote
         """
         # If *remote* given, no checks
         if remote:
             return remote
         # Read settings
         config = self.make_lfc_config()
-        # Get default remote
-        return config.get("core", "remote")
+        # Get default remote, if any
+        return config.get("core", "remote", fallback=None)
 
     def make_lfc_config(self):
         r"""Read large file client config file, or access current

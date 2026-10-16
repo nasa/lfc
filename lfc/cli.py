@@ -1212,11 +1212,13 @@ class LFCFrontDesk(ArgReader):
         "publish": "Add and push one or more large files",
         "pull": "Pull one or more large files",
         "push": "Push one or more large files",
+        "purge": "Purge specified files from local repo if present on remote",
         "remote": "View or set an LFC remote cache",
         "replace-dvc": "Replace DVC with LFC for current repo",
         "set-mode": "Change mode of an LFC file",
         "show": "Show bytes of large file, even in bare repo",
         "status": "Show modified large files and stray ignored files",
+        "uncache": "Delete cache file(s) if working file present",
     }
 
 
@@ -1853,13 +1855,11 @@ def lfc_status(parser=None, argv=None):
 
 
 def lfc_uncache(parser=None, argv=None):
-    r"""Push one or more large files
+    r"""Delete cache file if working file present
 
-    If no patterns are specified, the target will be all large files
-    that are in the current folder or children thereof.
 
     :Call:
-        >>> lfc_push(parser=None, argv=None)
+        >>> lfc_uncache(parser=None, argv=None)
     :Inputs:
         *parser*: {``None``} | :class:`LFCArgPraser`
             Parser instance with pre-parsed CLI args
