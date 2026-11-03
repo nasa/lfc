@@ -673,6 +673,8 @@ class GitRepo(object):
         """
         # Handle ref=None
         ref = _safe_ref(ref)
+        # Git paths always use forward slashes, even on Windows
+        fname = fname.replace(os.sep, "/")
         # Create command
         cmdlist = ["git", "show", "%s:%s" % (ref, fname)]
         # Run command using subprocess

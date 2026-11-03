@@ -205,6 +205,11 @@ class ShellutilsIsADirectoryError(IsADirectoryError, ShellutilsError):
     pass
 
 
+class ShellutilsSSHError(RuntimeError, ShellutilsError):
+    r"""Error class for a dead or failed SSH/SFTP subprocess"""
+    pass
+
+
 # Special class for file transfer
 class SSHPortal(object):
     r"""Combined SSH and SFTP interface
@@ -725,6 +730,65 @@ class SSHBase(object):
             # Decode
             return txt.decode(self.encoding)
 
+    def _drain_stderr(self):
+        r"""Read all currently-buffered STDERR bytes, w/o errors"""
+        chunks = []
+        while True:
+            # Attempt to read from STDERR
+            try:
+                stderr_bytes = os.read(self.proc.stderr.fileno(), 4096)
+            except OSError:
+                # Nothing more to read (or not in non-blocking mode)
+                break
+            # Check for empty read (no more data buffered)
+            if not stderr_bytes:
+                break
+            # Save it
+            chunks.append(stderr_bytes)
+        # Decode
+        if not chunks:
+            return ""
+        return self._decode(b"".join(chunks)).strip()
+
+    def _assert_alive(self, what="command"):
+        r"""Raise if the SSH/SFTP subprocess has exited
+
+        This prevents the wait loops from spinning forever when the
+        remote login fails (e.g., authentication error, unresolvable
+        host, or missing SSH keys). The STDERR of the dead process is
+        included in the error message.
+
+        :Call:
+            >>> ssh._assert_alive(what="login")
+        :Inputs:
+            *ssh*: :class:`SSHBase`
+                Persistent SSH subprocess
+            *what*: :class:`str`
+                Description of the operation being waited upon
+        :Raises:
+            :class:`ShellutilsSSHError` if the subprocess has exited
+        """
+        # Check for live process
+        ierr = self.proc.poll()
+        if ierr is None:
+            return
+        # Collect any error messages from the dead process
+        stderr = self._drain_stderr()
+        # Identify the process
+        host = getattr(self, "host", None)
+        if host is None:
+            f1 = "local shell"
+        else:
+            f1 = "host '%s'" % host
+        # Format the error message
+        msg = "Connection to %s exited with code %i while waiting for %s" % (
+            f1, ierr, what)
+        if stderr:
+            # Keep only the last few lines of STDERR
+            lines = [s for s in stderr.split("\n") if s.strip()]
+            msg += "\n" + "\n".join(lines[-5:])
+        raise ShellutilsSSHError(msg)
+
 
 # Class to get a persistent SFTP process
 class SFTP(SSHBase):
@@ -852,8 +916,9 @@ class SFTP(SSHBase):
             # Read STDERR
             stderr_str = self.read_stderr()
             # If nothing to report, a previous command is waiting
-            if stderr_str is None:
-                pass
+            if not stderr_str:
+                # Make sure the process is still alive
+                self._assert_alive("the SFTP session to be ready")
             else:
                 # Read STDERR
                 line = stderr_str.strip().split("\n")[-1]
@@ -960,9 +1025,11 @@ class SFTP(SSHBase):
         for _ in range(N_TIMEOUT):
             # Read current STDOUT
             txt = self.read_stdout()
-            # Exit if not None
-            if txt is not None:
+            # Exit if nonempty
+            if txt:
                 return txt
+            # No output (or EOF); make sure the process is still alive
+            self._assert_alive("remote STDOUT")
             # Sleep before trying again
             time.sleep(SLEEP_STDOUT)
 
@@ -1486,6 +1553,10 @@ class SSH(SSHBase):
                 else:
                     # Save any other STDOUT we got
                     self._save_stdout(txt)
+            # Check for EOF (empty read) or no output; if the process has
+            # died, the wait would otherwise spin forever
+            if not txt:
+                self._assert_alive("the remote shell to be ready")
             # Sleep before trying again
             time.sleep(dt)
         # Otherwise failed to get output back
@@ -1551,6 +1622,9 @@ class SSH(SSHBase):
                 else:
                     # Append to previous read
                     msg += txt  # pragma no cover
+            elif not txt and msg is None:
+                # Empty read (EOF) with nothing collected; process may be dead
+                self._assert_alive("remote STDOUT")
             # Sleep before trying again
             time.sleep(dt)
 
@@ -2068,6 +2142,9 @@ def _check_str_denylist(fname: str, denylist: frozenset, title: str):
         # Check if character is denied
         if j == 1 and c == ":":
             # Allow paths like "C:\Users"
+            pass
+        elif c == "\\" and os.name == "nt":
+            # Allow backslash as a path separator on Windows
             pass
         elif c in denylist:
             # Create error message

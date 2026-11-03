@@ -1,6 +1,7 @@
 
 # Standard library
 import os
+import re
 import time
 
 # Third-party
@@ -71,10 +72,13 @@ def test_shell01():
         shell.remove("work")
     # Test current folder
     cwd = shell.getcwd()
-    assert cwd == os.path.dirname(__file__)
+    # Local shells like MSYS bash report POSIX-style paths on Windows
+    if os.name == "nt" and re.match(r"^/[A-Za-z]/", cwd):
+        cwd = cwd[1].upper() + ":" + cwd[2:].replace("/", os.sep)
+    assert os.path.normpath(cwd) == os.path.normpath(os.path.dirname(__file__))
     # Create file in subdirectory
     shell.touch(f"work/{TEST_FILE2}")
-    time.sleep(0.05)
+    shell.wait()
     assert os.path.isfile(TEST_FILE2)
     # Reenter working folder
     shell.chdir("work")
@@ -82,7 +86,7 @@ def test_shell01():
     shell.newfile(TEST_FILE2)
     # Delete a file
     shell.remove(TEST_FILE2)
-    time.sleep(0.05)
+    shell.wait()
     assert not os.path.isfile(TEST_FILE2)
     # Try to delete again
     with pytest.raises(ShellutilsFileNotFoundError):

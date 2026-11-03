@@ -77,10 +77,10 @@ def test_cli01():
     # Read STDOUT for expectation
     fp.close()
     stdout = open("stdout", 'r').read()
-    # Test results
-    assert len(stdout.split(":")) == 2
-    assert stdout.split(":")[0].strip() == "hub"
-    assert stdout.split(":")[1].strip() == remotecache
+    # Test results (split on first colon only; Windows URLs have "C:")
+    head, _, tail = stdout.strip().partition(":")
+    assert head.strip() == "hub"
+    assert tail.strip().replace("\\", "/") == remotecache.replace("\\", "/")
     # Restore original stdout
     sys.stdout = sysstdout
     # Invalid lfc_show() command

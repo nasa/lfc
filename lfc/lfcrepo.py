@@ -2436,7 +2436,8 @@ def genr8_hash_large(fname: str, chunksize: int = MB):
     # Open file
     with open(fname, 'rb') as fp:
         # Open memory map
-        with mmap.mmap(fp.fileno(), 0, prot=mmap.ACCESS_READ) as mm:
+        # Use *access* (not *prot*) so this works on Windows, too
+        with mmap.mmap(fp.fileno(), 0, access=mmap.ACCESS_READ) as mm:
             # Current size
             csize = 0
             # Loop
