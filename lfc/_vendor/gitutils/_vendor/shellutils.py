@@ -124,6 +124,25 @@ SLEEP_TIME = 0.2
 SLEEP_STDOUT = 0.02
 SLEEP_PROGRESS = 0.1
 N_TIMEOUT = 100
+# Number of times to log back in after a dropped connection
+N_RECONNECT = 3
+# Max bytes per read from a subprocess pipe
+READ_CHUNK = 65536
+# Max bytes of unclaimed SFTP STDOUT/STDERR to keep around
+MAX_BUFFER = 1048576
+
+# Extra options for ``ssh`` and ``sftp``; keepalives make a dead
+# connection exit (so it can be detected and reopened) instead of hanging
+SSH_OPTS = (
+    "-o", "ServerAliveInterval=30",
+    "-o", "ServerAliveCountMax=4",
+)
+
+# Suffix for files during transfer
+PART_EXT = ".part"
+
+# STDERR from ``sftp`` after the sentinel command "echo"
+_SFTP_SENTINEL = b"Invalid command."
 
 # Regular expression for deciding if a path is local
 REGEX_HOST2 = re.compile(r"((?P<host>[A-Za-z][A-Za-z0-9-.]+):)?(?P<path>.+)$")
@@ -164,6 +183,32 @@ def _stdout_is_tty() -> bool:
         * 2026-10-16 ``@ddalle``: v1.0
     """
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
+
+
+# Status message for reconnecting
+def _warn_reconnect(host, err, n: int):
+    # Get last line of error message
+    msg = str(err).strip().split("\n")[-1]
+    sys.stderr.write(
+        "Connection to '%s' lost (%s); reconnecting (attempt %i of %i)\n"
+        % (host, msg, n, N_RECONNECT))
+    sys.stderr.flush()
+
+
+# Format STDERR for error message
+def _fmt_errmsg(errmsg) -> str:
+    return (":\n  " + errmsg.replace("\n", "\n  ")) if errmsg else ""
+
+
+# Keep only the tail of a long buffer
+def _trim_buffer(buf: bytes) -> bytes:
+    return buf[-MAX_BUFFER:] if len(buf) > MAX_BUFFER else buf
+
+
+# Track working directory on remote (always POSIX) host
+def _join_remote(cwd, path: str) -> str:
+    # Relative to current dir; ``None`` means initial (home) dir
+    return posixpath.normpath(posixpath.join(cwd or "", path))
 
 
 # Function to set a pipe to non-blocking read
@@ -207,6 +252,11 @@ class ShellutilsIsADirectoryError(IsADirectoryError, ShellutilsError):
 
 class ShellutilsSSHError(RuntimeError, ShellutilsError):
     r"""Error class for a dead or failed SSH/SFTP subprocess"""
+    pass
+
+
+class ShellutilsTransferError(RuntimeError, ShellutilsError):
+    r"""Error class for SFTP transfer that finished w/o expected result"""
     pass
 
 
@@ -261,6 +311,10 @@ class SSHPortal(object):
     def put(self, flocal: str, fremote=None, wait=True, **kw):
         r"""Transfer a file from local to remote host
 
+        If either connection drops during the transfer, both are
+        reopened and the transfer is retried (up to *N_RECONNECT*
+        times).
+
         :Call:
             >>> portal.put(flocal, fremote=None, wait=True, **kw)
         :Inputs:
@@ -279,11 +333,17 @@ class SSHPortal(object):
             *fprog*: {``None``} | :class:`str`
                 File name to show during transfer; default is *flocal*
                 truncated to fit in current terminal width
+        :Raises:
+            * :class:`ShellutilsTransferError` if the transfer finishes
+              but the remote file is not the right size
+            * :class:`ShellutilsSSHError` if connection can't be kept
         :Versions:
             * 2023-01-03 ``@ddalle``: v1.0
             * 2026-10-16 ``@ddalle``: v1.1; fix *progress* default to
                 honor TTY (was *wait*, which showed progress in log
                 files and other non-terminal STDOUT)
+            * 2026-12-18 ``@ddalle``: v1.2; reconnect on dropped
+                connection; detect completion and errors from SFTP
         """
         # Process options
         progress = kw.get("progress")
@@ -294,17 +354,16 @@ class SSHPortal(object):
         if fremote is None:
             # Just use last portion (no folder names)
             fremote = os.path.basename(flocal)
-        # Create a new file on remote host w/ correct permissions
-        self.ssh.newfile(fremote)
-        self.ssh.wait()
-        # Now copy the file
-        self.sftp.put(flocal, fremote)
-        # If a progress indicator was requested, wait
-        if wait:
-            self._wait_put(flocal, fremote, progress=progress, fprog=fprog)
+        # Transfer, retrying after reconnect if needed
+        self._retry(
+            self._put, flocal, fremote, wait, progress=progress, fprog=fprog)
 
     def get(self, fremote: str, flocal=None, wait=True, **kw):
         r"""Transfer a file from remote to local host
+
+        If either connection drops during the transfer, both are
+        reopened and the transfer is retried (up to *N_RECONNECT*
+        times).
 
         :Call:
             >>> portal.get(fremote, flocal=None, wait=True, **kw)
@@ -324,29 +383,115 @@ class SSHPortal(object):
             *fprog*: {``None``} | :class:`str`
                 File name to show during transfer; default is *fremote*
                 truncated to fit in current terminal width
+        :Raises:
+            * :class:`ShellutilsTransferError` if the transfer finishes
+              but the local file is not the right size
+            * :class:`ShellutilsSSHError` if connection can't be kept
         :Versions:
             * 2023-01-03 ``@ddalle``: v1.0
             * 2026-10-16 ``@ddalle``: v1.1; fix *progress* default to
                 honor TTY (was *wait*, which showed progress in log
                 files and other non-terminal STDOUT)
+            * 2026-12-18 ``@ddalle``: v1.2; reconnect on dropped
+                connection; detect completion and errors from SFTP
         """
         # Process options
         progress = kw.get("progress")
         fprog = kw.get("fprog")
-        # Check for remote file
-        self.ssh.assert_isfile(fremote)
         # Default local file name
         if flocal is None:
             # Use last portion (no folder names) (always Linux remote)
             flocal = posixpath.basename(fremote)
+        # Transfer, retrying after reconnect if needed
+        self._retry(
+            self._get, fremote, flocal, wait, progress=progress, fprog=fprog)
+
+    def reconnect(self):
+        r"""Log back in to both SSH and SFTP, restoring working dirs
+
+        :Call:
+            >>> portal.reconnect()
+        :Inputs:
+            *portal*: :class:`SSHPortal`
+                Combined SSH and SFTP interface
+        :Versions:
+            * 2026-12-18 ``@ddalle``: v1.0
+        """
+        self.ssh.reconnect()
+        self.sftp.reconnect()
+
+    def _retry(self, func, *a, **kw):
+        # Try the operation; log back in if the connection drops
+        for n in range(N_RECONNECT + 1):
+            try:
+                return func(*a, **kw)
+            except ShellutilsSSHError as err:
+                # Give up if out of retries or never connected at all
+                if n >= N_RECONNECT or not (self.ssh._ok or self.sftp._ok):
+                    raise
+                _warn_reconnect(self.sftp.host, err, n + 1)
+                self.reconnect()
+
+    def _put(self, flocal, fremote, wait, progress=None, fprog=None):
+        # Without waiting, can't check result; copy directly
+        if not wait:
+            self.ssh.newfile(fremote)
+            self.ssh.wait()
+            self.sftp.put(flocal, fremote)
+            return
+        # Upload to temporary name so *fremote* is never partial
+        ftmp = fremote + PART_EXT
+        # Create a new file on remote host w/ correct permissions
+        self.ssh.newfile(ftmp)
+        self.ssh.wait()
+        # Now copy the file
+        self.sftp.put(flocal, ftmp)
+        # Wait for transfer to finish
+        try:
+            self._wait_put(flocal, ftmp, progress=progress, fprog=fprog)
+        except ShellutilsTransferError:
+            # Clean up partial file
+            self.ssh.run('rm -f "%s"' % ftmp)
+            self.ssh.wait()
+            raise
+        # Move into place (keeps permissions of *ftmp*)
+        ierr, _, stderr = self.ssh.communicate(
+            'mv -f "%s" "%s"' % (ftmp, fremote))
+        if ierr:
+            raise ShellutilsTransferError(
+                "Failed to move '%s' to '%s' on remote%s" %
+                (ftmp, fremote, _fmt_errmsg(stderr)))
+
+    def _get(self, fremote, flocal, wait, progress=None, fprog=None):
+        # Check for remote file
+        self.ssh.assert_isfile(fremote)
+        # Without waiting, can't check result; copy directly
+        if not wait:
+            if self.isfile_local(flocal):
+                self.remove_local(flocal)
+            self.sftp.get(fremote, flocal)
+            return
+        # Download to temporary name so *flocal* is never partial
+        ftmp = flocal + PART_EXT
         # Delete local file if present
+        if self.isfile_local(ftmp):
+            self.remove_local(ftmp)
+        # Copy the file
+        self.sftp.get(fremote, ftmp)
+        # Wait for transfer to finish
+        try:
+            self._wait_get(fremote, ftmp, progress=progress, fprog=fprog)
+        except ShellutilsTransferError:
+            # Clean up partial file
+            if self.isfile_local(ftmp):
+                self.remove_local(ftmp)
+            raise
+        # Delete local file if present (os.replace() fails on Windows if
+        # it's read-only)
         if self.isfile_local(flocal):
             self.remove_local(flocal)
-        # Copy the file
-        self.sftp.get(fremote, flocal)
-        # If a progress indicator was requested, wait
-        if wait:
-            self._wait_get(fremote, flocal, progress=progress, fprog=fprog)
+        # Move into place
+        os.replace(self.abspath_local(ftmp), self.abspath_local(flocal))
 
     def _wait_get(self, fremote: str, flocal: str, progress=None, fprog=None):
         # Default progress option: show only if STDOUT is a terminal
@@ -358,26 +503,17 @@ class SSHPortal(object):
             fprog = posixpath.basename(fremote)
         # Truncate
         fprog = self._trunc8_fname(fprog, 8)
-        # Progress indicator
-        while True:
-            # Get local and remote sizes
-            size_l = self._getsize_l(flocal)
-            size_r = max(1, self._getsize_r(fremote))
-            # Calculate fraciton
-            prog_fraction = (100 * size_l) // size_r
-            # Progress indicator
-            if progress:
-                sys.stdout.write("%s: %3s%%\r" % (fprog, prog_fraction))
-                sys.stdout.flush()
-            # Exit loop
-            if size_l >= size_r:
-                break
-            # Wait before doing this again
-            time.sleep(SLEEP_PROGRESS)
-        # Clean up prompt
-        if progress:
-            sys.stdout.write("\n")
-            sys.stdout.flush()
+        # Size of source file
+        size_r = self._getsize_r(fremote)
+        # Wait for SFTP to finish, showing progress if requested
+        errmsg = self._wait_sftp(
+            lambda: self._getsize_l(flocal), size_r, progress, fprog)
+        # Make sure we got the whole file (-1 if missing)
+        size_l = self._getsize_l(flocal, -1)
+        if size_l != size_r:
+            raise ShellutilsTransferError(
+                "Download of '%s' incomplete (%i of %i bytes)%s" %
+                (fremote, size_l, size_r, _fmt_errmsg(errmsg)))
 
     def _wait_put(self, flocal: str, fremote: str, progress=None, fprog=None):
         # Default progress option: show only if STDOUT is a terminal
@@ -389,26 +525,46 @@ class SSHPortal(object):
             fprog = os.path.basename(flocal)
         # Truncate
         fprog = self._trunc8_fname(fprog, 8)
-        # Progress indicator
+        # Size of source file
+        size_l = self._getsize_l(flocal)
+        # Wait for SFTP to finish, showing progress if requested
+        errmsg = self._wait_sftp(
+            lambda: self._getsize_r(fremote), size_l, progress, fprog)
+        # Make sure the whole file got there (-1 if missing)
+        size_r = self._getsize_r(fremote, -1)
+        if size_r != size_l:
+            raise ShellutilsTransferError(
+                "Upload of '%s' incomplete (%i of %i bytes)%s" %
+                (flocal, size_r, size_l, _fmt_errmsg(errmsg)))
+
+    def _wait_sftp(self, getsize, size, progress, fprog):
+        # Queue marker after the transfer; SFTP is done when it responds
+        self.sftp._send_sentinel()
+        # Poll interval; start small so tiny files go quickly
+        dt = SLEEP_STDOUT
+        # Loop until SFTP finishes
         while True:
-            # Get local and remote sizes
-            size_l = max(1, self._getsize_l(flocal))
-            size_r = self._getsize_r(fremote)
-            # Calculate fraciton
-            prog_fraction = (100 * size_r) // size_l
+            # Check if SFTP has finished (raises if SFTP died)
+            done, errmsg = self.sftp._poll_sentinel()
             # Progress indicator
             if progress:
+                # Get size of target file so far
+                n = size if done else getsize()
+                prog_fraction = (100 * n) // max(1, size)
                 sys.stdout.write("%s: %3s%%\r" % (fprog, prog_fraction))
                 sys.stdout.flush()
             # Exit loop
-            if size_r >= size_l:
+            if done:
                 break
             # Wait before doing this again
-            time.sleep(SLEEP_PROGRESS)  # pragma no cover
+            time.sleep(dt)
+            dt = min(SLEEP_PROGRESS, 2*dt)
         # Clean up prompt
         if progress:
             sys.stdout.write("\n")
             sys.stdout.flush()
+        # Output
+        return errmsg
 
     def _trunc8_fname(self, fname: str, n: int) -> str:
         # Length of current name
@@ -608,19 +764,19 @@ class SSHPortal(object):
         # Remove it
         return os.remove(fabs)
 
-    def _getsize_l(self, fname):
+    def _getsize_l(self, fname, default=0):
         r"""Get local file size but w/o errors"""
         try:
             return self.getsize_local(fname)
         except ShellutilsFileNotFoundError:
-            return 0
+            return default
 
-    def _getsize_r(self, fname):
+    def _getsize_r(self, fname, default=0):
         r"""Get remote file size but w/o errors"""
         try:
             return self.getsize_remote(fname)
         except ShellutilsFileNotFoundError:
-            return 0
+            return default
 
 
 # Base class for SSH, used for both SSH and SFTP
@@ -640,15 +796,80 @@ class SSHBase(object):
                 Persistent SSH subprocess
         :Versions:
             * 2022-12-19 ``@ddalle``: v1.0
+            * 2026-12-18 ``@ddalle``: v1.1; don't reconnect to exit
         """
         # Run the exit command for good measure
-        try:
-            self.run("exit")
-        except (ValueError, BrokenPipeError):
-            # Can't run "exit" if STDIN pipe is already broken/closed
-            pass
+        if self.proc.poll() is None:
+            try:
+                self._write("exit")
+            except (ValueError, OSError, ShellutilsSSHError):
+                # Can't run "exit" if STDIN pipe is already broken/closed
+                pass
         # Run but wait for any transfers to finish
-        self.proc.communicate()
+        try:
+            self.proc.communicate()
+        except (ValueError, OSError):
+            pass
+
+    def reconnect(self):
+        r"""Kill current process (if any) and log in again
+
+        The working directory (and for :class:`SFTP`, also the local
+        working directory) is restored after logging back in.
+
+        :Call:
+            >>> ssh.reconnect()
+        :Inputs:
+            *ssh*: :class:`SSHBase`
+                Persistent SSH subprocess
+        :Versions:
+            * 2026-12-18 ``@ddalle``: v1.0
+        """
+        # Get rid of old process
+        self._kill()
+        # Start a new one
+        self._start()
+        # Restore state, e.g. working directory
+        self._restore()
+
+    def _start(self):
+        r"""Start subprocess (implemented by subclasses)"""
+        raise NotImplementedError
+
+    def _restore(self):
+        r"""Restore state after :func:`reconnect`"""
+        pass
+
+    def _popen(self, cmd, cwd=None):
+        # Start process
+        self.proc = Popen(
+            cmd, stdin=PIPE, stdout=PIPE, stderr=PIPE, cwd=cwd)
+        # Make sure to have non-blocking STDOUT and STDERR
+        set_nonblocking(self.proc.stdout)
+        set_nonblocking(self.proc.stderr)
+
+    def _kill(self):
+        # Get process
+        proc = getattr(self, "proc", None)
+        if proc is None:
+            return
+        # Kill it if still running
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        # Reap it
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+        # Close the pipes so they don't leak
+        for fp in (proc.stdin, proc.stdout, proc.stderr):
+            try:
+                fp.close()
+            except Exception:
+                pass
 
     def read_stderr(self):
         r"""Read remote process's current STDERR buffer
@@ -667,7 +888,7 @@ class SSHBase(object):
         """
         # Attempt to read from STDERR
         try:
-            stderr_bytes = os.read(self.proc.stderr.fileno(), 1024)
+            stderr_bytes = os.read(self.proc.stderr.fileno(), READ_CHUNK)
         except OSError:
             # No STDOUT to read
             return None
@@ -691,7 +912,7 @@ class SSHBase(object):
         """
         # Attempt to read from STDOUT
         try:
-            stdout_bytes = os.read(self.proc.stdout.fileno(), 1024)
+            stdout_bytes = os.read(self.proc.stdout.fileno(), READ_CHUNK)
         except OSError:
             # No STDOUT to read
             return None
@@ -710,17 +931,32 @@ class SSHBase(object):
                 Persistent SSH subprocess
             *cmdstr*: :class:`str`
                 Command to run
+        :Raises:
+            :class:`ShellutilsSSHError` if the process has exited
         :Versions:
             * 2022-12-19 ``@ddalle``: v1.0
+            * 2026-12-18 ``@ddalle``: v1.1; raise ShellutilsSSHError
+                instead of BrokenPipeError
         """
         # Send the command to STDIN
-        self.proc.stdin.write(cmdstr.encode(self.encoding))
-        # Terminate command
-        self.proc.stdin.write(b"\n")
-        # Make sure STDIN reads
-        self.proc.stdin.flush()
+        self._write(cmdstr)
         # Log the command
         self.log.append(cmdstr)
+
+    def _write(self, cmdstr: str):
+        # Make sure process is alive before trying to write
+        self._assert_alive("command '%s'" % cmdstr)
+        # Send the command to STDIN, with newline to terminate it
+        try:
+            self.proc.stdin.write(cmdstr.encode(self.encoding) + b"\n")
+            self.proc.stdin.flush()
+        except OSError:
+            # Broken pipe (Windows can give EINVAL instead of EPIPE)
+            self._assert_alive("command '%s'" % cmdstr)
+            # Process still alive but STDIN is broken; still unusable
+            raise ShellutilsSSHError(
+                "Lost connection to %s while sending command '%s'" %
+                (self._genr8_procname(), cmdstr))
 
     def _decode(self, txt):
         if txt is None:
@@ -728,35 +964,49 @@ class SSHBase(object):
             return txt
         else:
             # Decode
-            return txt.decode(self.encoding)
+            return txt.decode(self.encoding, errors="replace")
+
+    def _read_all(self, fp) -> bytes:
+        r"""Read all currently-available bytes from a pipe, w/o errors"""
+        chunks = []
+        while True:
+            # Attempt to read
+            try:
+                chunk = os.read(fp.fileno(), READ_CHUNK)
+            except (OSError, ValueError):
+                # Nothing more to read (or not in non-blocking mode)
+                break
+            # Check for empty read (EOF)
+            if not chunk:
+                break
+            # Save it
+            chunks.append(chunk)
+        return b"".join(chunks)
 
     def _drain_stderr(self):
         r"""Read all currently-buffered STDERR bytes, w/o errors"""
-        chunks = []
-        while True:
-            # Attempt to read from STDERR
-            try:
-                stderr_bytes = os.read(self.proc.stderr.fileno(), 4096)
-            except OSError:
-                # Nothing more to read (or not in non-blocking mode)
-                break
-            # Check for empty read (no more data buffered)
-            if not stderr_bytes:
-                break
-            # Save it
-            chunks.append(stderr_bytes)
+        # Read everything available
+        stderr_bytes = self._read_all(self.proc.stderr)
         # Decode
-        if not chunks:
+        if not stderr_bytes:
             return ""
-        return self._decode(b"".join(chunks)).strip()
+        return self._decode(stderr_bytes).strip()
+
+    def _genr8_procname(self) -> str:
+        # Identify the process
+        host = getattr(self, "host", None)
+        if host is None:
+            return "local shell"
+        else:
+            return "host '%s'" % host
 
     def _assert_alive(self, what="command"):
         r"""Raise if the SSH/SFTP subprocess has exited
 
         This prevents the wait loops from spinning forever when the
         remote login fails (e.g., authentication error, unresolvable
-        host, or missing SSH keys). The STDERR of the dead process is
-        included in the error message.
+        host, or missing SSH keys) or the connection drops. The STDERR
+        of the dead process is included in the error message.
 
         :Call:
             >>> ssh._assert_alive(what="login")
@@ -774,15 +1024,9 @@ class SSHBase(object):
             return
         # Collect any error messages from the dead process
         stderr = self._drain_stderr()
-        # Identify the process
-        host = getattr(self, "host", None)
-        if host is None:
-            f1 = "local shell"
-        else:
-            f1 = "host '%s'" % host
         # Format the error message
         msg = "Connection to %s exited with code %i while waiting for %s" % (
-            f1, ierr, what)
+            self._genr8_procname(), ierr, what)
         if stderr:
             # Keep only the last few lines of STDERR
             lines = [s for s in stderr.split("\n") if s.strip()]
@@ -793,6 +1037,11 @@ class SSHBase(object):
 # Class to get a persistent SFTP process
 class SFTP(SSHBase):
     r"""Interface to an SFTP process
+
+    STDOUT and STDERR of the ``sftp`` process are drained into internal
+    buffers each time a command is sent or polled for. Otherwise
+    ``sftp``, which echoes each command to STDOUT, fills the pipe and
+    stops responding after a few hundred commands.
 
     :Call:
         >>> sftp = SFTP(host, **kw)
@@ -817,6 +1066,13 @@ class SFTP(SSHBase):
         "host",
         "log",
         "proc",
+        "_lcwd",
+        "_rcwd",
+        "_ok",
+        "_pending",
+        "_stdout",
+        "_stderr",
+        "_last_stdout",
     )
 
    # --- __dunder__ methods ---
@@ -827,16 +1083,38 @@ class SFTP(SSHBase):
         self.encoding = kw.get("encoding", DEFAULT_ENCODING)
         #: :class:`str` -- Name of remote host for this instance
         self.host = host
-        #: :class:`subprocess.Popen` --
-        #: Subprocess used to interface ``sftp`` executable
-        self.proc = Popen(
-            ["sftp", "-q", host], stdin=PIPE, stdout=PIPE, stderr=PIPE)
-        # Make sure to have non-blocking STDOUT and STDERR
-        set_nonblocking(self.proc.stdout)
-        set_nonblocking(self.proc.stderr)
         #: :class:`list`\ [:class:`str`] --
         #: Log messages
         self.log = []
+        # Local and remote working directories (for reconnect)
+        self._lcwd = os.getcwd()
+        self._rcwd = None
+        # Whether or not the connection has ever worked
+        self._ok = False
+        # Whether or not a put/get has been sent but not confirmed
+        self._pending = False
+        # Buffers for STDOUT and STDERR
+        self._stdout = b""
+        self._stderr = b""
+        self._last_stdout = b""
+        #: :class:`subprocess.Popen` --
+        #: Subprocess used to interface ``sftp`` executable
+        self.proc = None
+        self._start()
+
+    def _start(self):
+        # Start process (in tracked local working directory)
+        self._popen(
+            ["sftp", "-q"] + list(SSH_OPTS) + [self.host], cwd=self._lcwd)
+        # Reset buffers
+        self._stdout = b""
+        self._stderr = b""
+        self._pending = False
+
+    def _restore(self):
+        # Return to remote working directory
+        if self._rcwd is not None:
+            self._write("cd %s" % self._rcwd)
 
    # --- Copy files ---
     # Put a file
@@ -865,8 +1143,6 @@ class SFTP(SSHBase):
             sftp_cmd = "put %s %s" % (flocal, fremote)
         # Execute command
         self.run(sftp_cmd)
-        # Save log
-        self.log.append(sftp_cmd)
 
     # Get a file
     def get(self, fremote: str, flocal=None):
@@ -895,40 +1171,119 @@ class SFTP(SSHBase):
             sftp_cmd = "get %s %s" % (fremote, flocal_sftp)
         # Execute command
         self.run(sftp_cmd)
-        # Save log
-        self.log.append(sftp_cmd)
 
    # --- Basic control ---
+    def run(self, cmdstr: str):
+        r"""Send a command to SFTP
+
+        If the connection has dropped (after having worked previously)
+        and there are no unconfirmed transfers, log back in, restore
+        working directories, and then run.
+
+        :Call:
+            >>> sftp.run(cmdstr)
+        :Inputs:
+            *sftp*: :class:`SFTP`
+                SFTP file transfer instance
+            *cmdstr*: :class:`str`
+                Command to run
+        :Versions:
+            * 2026-12-18 ``@ddalle``: v1.0; drain pipes first
+        """
+        # Check for dropped connection
+        if self._ok and not self._pending and self.proc.poll() is not None:
+            # Reconnect; nothing would be lost, so this is safe
+            _warn_reconnect(self.host, "process exited", 1)
+            self.reconnect()
+        # Clear out pipes so ``sftp`` never blocks writing to them
+        self._pump()
+        # Send the command
+        SSHBase.run(self, cmdstr)
+        # Transfers are unconfirmed until next sentinel
+        if cmdstr.startswith(("put ", "get ")):
+            self._pending = True
+
     # Wait until current put/get commands are done
     def wait(self):
         r"""Wait for any current commands to exit
 
         :Call:
-            >>> sftp.wait()
+            >>> errmsg = sftp.wait()
         :Inputs:
             *sftp*: :class:`SFTP`
                 SFTP file transfer instance
+        :Outputs:
+            *errmsg*: :class:`str`
+                Any STDERR from commands since last :func:`wait`
+        :Raises:
+            :class:`ShellutilsSSHError` if ``sftp`` exits
+        :Versions:
+            * 2022-12-19 ``@ddalle``: v1.0
+            * 2026-12-18 ``@ddalle``: v2.0; drain STDOUT; return STDERR
         """
-        # Test if a command runs right away
-        self.run("echo")
-        # Loop until STDERR shows up
+        # Queue a marker command
+        self._send_sentinel()
+        # Loop until it gets a response
         while True:
-            # Read STDERR
-            stderr_str = self.read_stderr()
-            # If nothing to report, a previous command is waiting
-            if not stderr_str:
-                # Make sure the process is still alive
-                self._assert_alive("the SFTP session to be ready")
-            else:
-                # Read STDERR
-                line = stderr_str.strip().split("\n")[-1]
-                # Check for precise expected result from running 'echo'
-                if line == "Invalid command.":
-                    # Clear out STDOUT, which will have "sftp> echo\n"
-                    self.read_stdout()
-                    break
+            # Check for response
+            done, errmsg = self._poll_sentinel()
+            if done:
+                return errmsg
             # Sleep
-            time.sleep(SLEEP_TIME)
+            time.sleep(SLEEP_STDOUT)
+
+    def _send_sentinel(self):
+        # Use an invalid command, which gives a known STDERR message
+        self.run("echo")
+
+    def _poll_sentinel(self):
+        # Read any new output
+        self._pump()
+        # Check if ``sftp`` got to the marker command
+        i = self._stderr.find(_SFTP_SENTINEL)
+        if i < 0:
+            # Not yet; make sure ``sftp`` didn't die
+            self._assert_alive("the SFTP session to be ready")
+            return False, None
+        # Anything before the marker is from earlier commands
+        errmsg = self._decode(self._stderr[:i]).strip()
+        # Keep anything after it (but not the rest of the line)
+        j = self._stderr.find(b"\n", i)
+        self._stderr = b"" if j < 0 else self._stderr[j + 1:]
+        # Save STDOUT for any command that needs it, then reset
+        self._last_stdout = self._stdout
+        self._stdout = b""
+        # Connection definitely works, and previous commands are done
+        self._ok = True
+        self._pending = False
+        return True, errmsg
+
+    def _pump(self):
+        # Read any available STDOUT and STDERR into buffers
+        if self.proc is None:
+            return
+        self._stdout = _trim_buffer(
+            self._stdout + self._read_all(self.proc.stdout))
+        self._stderr = _trim_buffer(
+            self._stderr + self._read_all(self.proc.stderr))
+
+    def read_stdout(self):
+        r"""Read STDOUT of ``sftp`` that hasn't been claimed yet
+
+        :Call:
+            >>> stdout = sftp.read_stdout()
+        :Inputs:
+            *sftp*: :class:`SFTP`
+                SFTP file transfer instance
+        :Outputs:
+            *stdout*: ``None`` | :class:`str`
+                STDOUT buffer, if any
+        """
+        # Read new output
+        self._pump()
+        # Get buffer, then clear it
+        txt, self._stdout = self._stdout, b""
+        return self._decode(txt) if txt else None
 
    # --- Shell ---
     def getcwd_local(self) -> str:
@@ -943,17 +1298,7 @@ class SFTP(SSHBase):
             *cwd*: :class:`str`
                 Absolute path to current working directory
         """
-        # Make sure no file transfers are active
-        self.wait()
-        # Run command
-        self.run("lpwd")
-        # Read stdout
-        txt = self.wait_stdout()
-        # Get just the last line
-        line = txt.strip().split("\n")[-1]
-        # Check if it begins with prefix
-        if line.startswith(_LPWD_PREFIX):
-            return line[len(_LPWD_PREFIX):]
+        return self._query("lpwd", _LPWD_PREFIX)
 
     def getcwd_remote(self) -> str:
         r"""Get current working directory for remote side
@@ -967,17 +1312,19 @@ class SFTP(SSHBase):
             *cwd*: :class:`str`
                 Absolute path to current working directory
         """
+        return self._query("pwd", _PWD_PREFIX)
+
+    def _query(self, cmd: str, prefix: str):
         # Make sure no file transfers are active
         self.wait()
-        # Run command
-        self.run("pwd")
-        # Read stdout
-        txt = self.wait_stdout()
-        # Get just the last line
-        line = txt.strip().split("\n")[-1]
-        # Check if it begins with prefix
-        if line.startswith(_PWD_PREFIX):
-            return line[len(_PWD_PREFIX):]
+        # Run command, then wait for it to finish
+        self.run(cmd)
+        self.wait()
+        # Search its output for line w/ expected prefix
+        txt = self._decode(self._last_stdout)
+        for line in txt.replace("\r", "").split("\n"):
+            if line.startswith(prefix):
+                return line[len(prefix):]
 
     def cd_local(self, path: str):
         r"""Change working directory on local side
@@ -992,6 +1339,8 @@ class SFTP(SSHBase):
         """
         # Run command to change local directory
         self.run("lcd %s" % path)
+        # Track it so it can be restored after reconnect
+        self._lcwd = os.path.normpath(os.path.join(self._lcwd, path))
 
     def cd_remote(self, path: str):
         r"""Change working directory on remote side
@@ -1006,6 +1355,8 @@ class SFTP(SSHBase):
         """
         # Run command to change remote directory
         self.run("cd %s" % path)
+        # Track it so it can be restored after reconnect
+        self._rcwd = _join_remote(self._rcwd, path)
 
    # --- Basic command tools ---
     # Read STDOUT, waiting a while
@@ -1069,6 +1420,8 @@ class SSH(SSHBase):
         "host",
         "log",
         "proc",
+        "_cwd",
+        "_ok",
         "_stdout",
     )
 
@@ -1083,26 +1436,98 @@ class SSH(SSHBase):
         #: Name of remote host for this process; if ``None`` then local
         #: process
         self.host = host
-        # Form command depending on whether we have a *host* or not
-        if host is None:
-            # Local shell
-            startcmd = [self.executable]
-        else:
-            # Remote
-            startcmd = ["ssh", "-q", host, self.executable]
-        #: :class:`subprocess.Popen` --
-        #: Subprocess interface for ``ssh`` for this instance
-        self.proc = Popen(startcmd, stdin=PIPE, stdout=PIPE, stderr=PIPE)
-        # Make sure to have non-blocking STDOUT and STDERR
-        set_nonblocking(self.proc.stdout)
-        set_nonblocking(self.proc.stderr)
         #: :class:`list`\ [:class:`str`] -- Log messages
         self.log = []
         # Initialize STDOUT container
         self._stdout = None
+        # Working directory (for reconnect)
+        self._cwd = None
+        # Whether or not the connection has ever worked
+        self._ok = False
+        #: :class:`subprocess.Popen` --
+        #: Subprocess interface for ``ssh`` for this instance
+        self.proc = None
+        self._start()
+
+    def _start(self):
+        # Form command depending on whether we have a *host* or not
+        if self.host is None:
+            # Local shell
+            startcmd = [self.executable]
+        else:
+            # Remote
+            startcmd = ["ssh", "-q"] + list(SSH_OPTS) + [
+                self.host, self.executable]
+        # Start it
+        self._popen(startcmd)
+        # Reset STDOUT container
+        self._stdout = None
+
+    def _restore(self):
+        # Return to working directory
+        if self._cwd is not None:
+            self._write('cd "%s"' % self._cwd)
 
    # --- Interface commands ---
+    def run(self, cmdstr: str):
+        r"""Run a command on remote host
+
+        If the connection has dropped (after having worked previously),
+        log back in, restore working directory, and then run.
+
+        :Call:
+            >>> ssh.run(cmdstr)
+        :Inputs:
+            *ssh*: :class:`SSH`
+                Persistent SSH subprocess
+            *cmdstr*: :class:`str`
+                Command to run
+        :Versions:
+            * 2026-12-18 ``@ddalle``: v1.0
+        """
+        # Check for dropped connection
+        if self._ok and self.proc.poll() is not None:
+            # Reconnect; command hasn't been sent yet, so this is safe
+            _warn_reconnect(self.host, "process exited", 1)
+            self.reconnect()
+        # Send the command
+        SSHBase.run(self, cmdstr)
+
     def communicate(self, cmd_str: str):
+        r"""Run a command and collect return code, STDOUT, and STDERR
+
+        If the connection drops, log back in and try again (up to
+        *N_RECONNECT* times).
+
+        :Call:
+            >>> ierr, stdout, stderr = ssh.communicate(cmd_str)
+        :Inputs:
+            *ssh*: :class:`SSH`
+                Persistent SSH subprocess
+            *cmd_str*: :class:`str`
+                Command to run on remote host
+        :Outputs:
+            *ierr*: :class:`int`
+                Return code
+            *stdout*: ``None`` | :class:`str`
+                STDOUT from command, if any
+            *stderr*: ``None`` | :class:`str`
+                STDERR from command, if any
+        :Versions:
+            * 2022-12-19 ``@ddalle``: v1.0
+            * 2026-12-18 ``@ddalle``: v1.1; reconnect if needed
+        """
+        for n in range(N_RECONNECT + 1):
+            try:
+                return self._communicate(cmd_str)
+            except ShellutilsSSHError as err:
+                # Give up if out of retries or never connected at all
+                if n >= N_RECONNECT or not self._ok:
+                    raise
+                _warn_reconnect(self.host, err, n + 1)
+                self.reconnect()
+
+    def _communicate(self, cmd_str: str):
         r"""Run a command and collect return code, STDOUT, and STDERR
 
         :Call:
@@ -1125,7 +1550,7 @@ class SSH(SSHBase):
         # We need to use STDOUT, so wait for clean shell
         self.wait()
         # Clear STDERR
-        self.read_stderr()
+        self._drain_stderr()
         # Run test command
         self.run(cmd_str)
         # Echo last returncode to STDOUT
@@ -1133,8 +1558,8 @@ class SSH(SSHBase):
         # Wait for this command
         self.wait()
         # Collect STDOUT and STDERR
-        stdoutraw = self.read_stdout()
-        stderr = self.read_stderr()
+        stdoutraw = self.read_stdout() or ""
+        stderr = self._drain_stderr() or None
         # Split STDOUT into lines
         stdoutlines = stdoutraw.split("\n")
         # Remove last line if STDOUT ends with "\n" (usual case)
@@ -1214,6 +1639,8 @@ class SSH(SSHBase):
         self.assert_isdir(wd)
         # Run the command
         self.run('cd "%s"' % wd)
+        # Track it so it can be restored after reconnect
+        self._cwd = _join_remote(self._cwd, wd)
 
     def getcwd(self) -> str:
         r"""Get current working directory
@@ -1548,6 +1975,8 @@ class SSH(SSHBase):
                     # Success! Got random string back; shell is ready
                     # Save any other STDOUT we got
                     self._save_stdout("\n".join(lines[:-1]))
+                    # Connection definitely works
+                    self._ok = True
                     # Success!
                     return 0
                 else:
@@ -1657,7 +2086,7 @@ class SSH(SSHBase):
     def _read_stdout(self):
         # Attempt to read from STDOUT
         try:
-            stdout_bytes = os.read(self.proc.stdout.fileno(), 1024)
+            stdout_bytes = os.read(self.proc.stdout.fileno(), READ_CHUNK)
         except OSError:
             # No STDOUT to read
             return None

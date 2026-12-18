@@ -48,6 +48,7 @@ REGEX_LFC_REMOTE_SECTION = re.compile('\'remote "(?P<name>\\w+)"\'')
 # Error codes
 IERR_OK = 0
 IERR_FILE_NOT_FOUND = 128
+IERR_TRANSFER = 129
 
 # Cutoff for using memory map
 KB = 1024
@@ -609,7 +610,11 @@ class LFCRepo(GitRepo):
                 # Status update
                 print(f"Uploading '{f1}' ({mb} MB) [{remote}]")
             # Upload it
-            portal.put(fsrc, ftarg, fprog=fname)
+            try:
+                portal.put(fsrc, ftarg, fprog=fname)
+            except shellutils.ShellutilsTransferError as err:
+                # Report failure but continue w/ other files
+                print(f"Failed to upload '{fname}' [{remote}]\n  {err}")
 
     def _lfc_push_local(self, fhash, remote, fname, quiet=False):
         # Get remote location
@@ -751,7 +756,12 @@ class LFCRepo(GitRepo):
             # Status update
             print(f"Downloading '{f1}' ({mb} MB) [{remote}]")
         # Copy file
-        portal.get(fsrc, ftarg, fprog=fname)
+        try:
+            portal.get(fsrc, ftarg, fprog=fname)
+        except shellutils.ShellutilsTransferError as err:
+            # Report failure but continue w/ other files
+            print(f"Failed to download '{fname}' [{remote}]\n  {err}")
+            return IERR_TRANSFER
         return IERR_OK
 
     def _lfc_fetch_local(self, fhash, remote, fname: str):

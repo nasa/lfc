@@ -6,7 +6,7 @@ from setuptools import setup, find_packages
 
 
 # Local software hub
-hub = "git+ssh://pfe/nobackupnfs1/ddalle/cape/hub/src/"
+hub = "git+ssh://athfe04/nobackupnfs1/ddalle/cape/hub/src/"
 
 # List of packages
 pkgs = find_packages()
@@ -47,5 +47,5 @@ setup(
             "lfc-uncache=lfc.cli:lfc_uncache",
         ]
     },
-    version="1.5.0")
+    version="1.6.0")
 
