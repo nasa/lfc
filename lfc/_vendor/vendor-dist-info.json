@@ -2,10 +2,10 @@
     "gitutils": {
         "url": "ssh://linux252/nobackup/ddalle/cape/hub/src/gitutils.git",
         "vcs_info": {
-            "commit_id": "8917d0345c0355ec2c34e1566578e324a9255ed9",
+            "commit_id": "9777ccba9904ad3c2808cc93bc648331c51ef2f2",
             "vcs": "git"
         },
-        "version": " 1.2.2"
+        "version": " 1.2.3"
     },
     "argread": {
         "url": "ssh://linux252/nobackup/ddalle/cape/hub/src/argread.git",
