@@ -1008,10 +1008,12 @@ class LFCSetModeParser(LFCArgParser):
     _help_description = """
     \rThis file can change the mode of one or more large files that have
     \ralready been added (and therefore a ``.lfc`` file exists). You can
-    \rset the mode to either ``1`` or ``2``:
+    \rset the mode to either ``1``, ``2``, or ``3``:
 
     \r* Mode-1 files are auto-pushed and -pulled with git pushes and pulls
     \r* Mode-2 files are explicitly on-demand
+    \r* Mode-3 files are stored only once: the working file is a link to a
+    \r  read-only copy in the local cache
     """
 
 
@@ -1107,13 +1109,13 @@ class LFCStatusParser(LFCArgParser):
     }
 
 
-# Special parser for lfc-purge
+# Special parser for lfc-uncache
 class LFCUncacheParser(LFCArgParser):
     # No attributes
     __slots__ = ()
 
     # Command name
-    _name = "lfc-purge"
+    _name = "lfc-uncache"
 
     # Viable options
     _optlist = (

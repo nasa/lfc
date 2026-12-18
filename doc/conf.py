@@ -38,9 +38,9 @@ copyright = u'National Aeronautics and Space Administration'
 author = u'NASA Ames CAPE Team'
 
 # The short X.Y version
-version = "1.1"
+version = "1.6"
 # The full version, including alpha/beta/rc tags
-release = "1.1.3"
+release = "1.6.0"
 
 
 # -- General configuration ---------------------------------------------------

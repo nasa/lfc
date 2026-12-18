@@ -1,5 +1,5 @@
 
-from ..cli import LFCPurgeParer
+from ..cli import LFCPurgeParser
 
-parser = LFCPurgeParer()
+parser = LFCPurgeParser()
 __doc__ = parser.genr8_help()
